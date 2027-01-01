@@ -1,4 +1,4 @@
-from sqlalchemy import Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -8,8 +8,9 @@ class Room(Base):
     __tablename__ = "room"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(120), default="Reception")
-    width: Mapped[float] = mapped_column(Float, default=1600)
-    height: Mapped[float] = mapped_column(Float, default=1000)
+    width: Mapped[float] = mapped_column(Float, default=6500)
+    height: Mapped[float] = mapped_column(Float, default=1500)
+    meal_options: Mapped[str] = mapped_column(Text, default="Meat, Vegetarian, Vegan, Child")
 
 
 class Family(Base):
@@ -17,7 +18,7 @@ class Family(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     colour: Mapped[str] = mapped_column(String(9), default="#7A8F6E")
-    side: Mapped[str] = mapped_column(String(20), default="shared")  # partner1 | partner2 | shared
+    side: Mapped[str] = mapped_column(String(20), default="shared")
     guests: Mapped[list["Guest"]] = relationship(back_populates="family")
 
 
@@ -41,10 +42,15 @@ class Guest(Base):
     family_id: Mapped[int | None] = mapped_column(ForeignKey("families.id", ondelete="SET NULL"), nullable=True)
     table_id: Mapped[int | None] = mapped_column(ForeignKey("tables.id", ondelete="SET NULL"), nullable=True)
     seat: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    rsvp: Mapped[str] = mapped_column(String(20), default="pending")  # pending | yes | no
+    rsvp: Mapped[str] = mapped_column(String(20), default="invited")  # not_invited | invited | yes | no
+    invited_by: Mapped[str] = mapped_column(String(10), default="groom")  # bride | groom
     meal: Mapped[str] = mapped_column(String(40), default="")
     dietary: Mapped[str] = mapped_column(Text, default="")
     is_child: Mapped[bool] = mapped_column(Integer, default=False)
+    high_chair: Mapped[bool] = mapped_column(Integer, default=False)
+    plus_one_of: Mapped[int | None] = mapped_column(ForeignKey("guests.id", ondelete="CASCADE"), nullable=True)
+    keep_with: Mapped[list] = mapped_column(JSON, default=list)   # guest ids
+    keep_apart: Mapped[list] = mapped_column(JSON, default=list)  # guest ids
     notes: Mapped[str] = mapped_column(Text, default="")
     family: Mapped["Family | None"] = relationship(back_populates="guests")
     table: Mapped["Table | None"] = relationship(back_populates="guests")
@@ -53,10 +59,21 @@ class Guest(Base):
 class RoomElement(Base):
     __tablename__ = "room_elements"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(30))  # dj | dancefloor | bar | stage | entrance | cake | gifts | wall | custom
+    kind: Mapped[str] = mapped_column(String(30))
     label: Mapped[str] = mapped_column(String(120), default="")
     x: Mapped[float] = mapped_column(Float, default=100)
     y: Mapped[float] = mapped_column(Float, default=100)
     width: Mapped[float] = mapped_column(Float, default=200)
     height: Mapped[float] = mapped_column(Float, default=120)
     rotation: Mapped[float] = mapped_column(Float, default=0)
+
+
+# Columns added after the first release. Applied at startup to existing databases.
+MIGRATIONS = [
+    ("room", "meal_options", "TEXT DEFAULT 'Meat, Vegetarian, Vegan, Child'"),
+    ("guests", "invited_by", "VARCHAR(10) DEFAULT 'groom'"),
+    ("guests", "high_chair", "INTEGER DEFAULT 0"),
+    ("guests", "plus_one_of", "INTEGER REFERENCES guests(id) ON DELETE CASCADE"),
+    ("guests", "keep_with", "JSON DEFAULT '[]'"),
+    ("guests", "keep_apart", "JSON DEFAULT '[]'"),
+]

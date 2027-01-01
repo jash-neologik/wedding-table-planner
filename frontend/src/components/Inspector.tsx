@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore, guestName } from '../store'
-import { ELEMENT_PRESETS, TABLE_PRESETS } from '../types'
-import type { ElementKind, TableKind } from '../types'
+import { api } from '../api'
+import { computeWarnings } from '../warnings'
+import { ELEMENT_PRESETS, SIDE_COLOUR, STATUS_LABEL, TABLE_PRESETS } from '../types'
+import type { ElementKind, Guest, Plan, TableKind } from '../types'
 
 function NumberField({ label, value, onCommit, step = 1 }: { label: string; value: number; onCommit: (v: number) => void; step?: number }) {
   const [v, setV] = useState(String(value))
@@ -16,28 +18,37 @@ function NumberField({ label, value, onCommit, step = 1 }: { label: string; valu
   )
 }
 
-function TextField({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {
+function TextField({ label, value, onCommit, hint }: { label: string; value: string; onCommit: (v: string) => void; hint?: string }) {
   const [v, setV] = useState(value)
   useEffect(() => setV(value), [value])
   return (
     <div className="field">
       <label>{label}</label>
-      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)}
+      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onCommit(v)} placeholder={hint}
         onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
     </div>
   )
 }
 
+function MealCounts({ guests }: { guests: Guest[] }) {
+  const counts = new Map<string, number>()
+  for (const g of guests) counts.set(g.meal || 'Not chosen', (counts.get(g.meal || 'Not chosen') ?? 0) + 1)
+  if (!guests.length) return null
+  return <>{[...counts.entries()].sort().map(([k, n]) => <div className="kv" key={k}><span>{k}</span><span>{n}</span></div>)}</>
+}
+
 function TableInspector({ id }: { id: number }) {
-  const { tables, guests, families, updateTable, deleteTable, seatGuest, seatFamily, activeGuestId, setActiveGuest } = useStore()
+  const { tables, guests, families, updateTable, deleteTable, seatGuest, seatFamily, activeGuestId, setActiveGuest, colourMode } = useStore()
   const [over, setOver] = useState<number | null>(null)
   const t = tables.find((x) => x.id === id)
+  const warnings = useMemo(() => computeWarnings(guests, tables, families).filter((w) => w.table_ids.includes(id)), [guests, tables, families, id])
   if (!t) return null
   const seated = guests.filter((g) => g.table_id === t.id)
   const byseat = new Map(seated.map((g) => [g.seat, g]))
+  const bride = seated.filter((g) => g.invited_by === 'bride').length
   return (
     <>
-      <div className="panel-head"><h2>{t.name}</h2><div className="sub">{TABLE_PRESETS[t.kind].label.replace(/ \(\d+\)/, '')} · {seated.length} of {t.capacity} seated</div></div>
+      <div className="panel-head"><h2>{t.name}</h2><div className="sub">{TABLE_PRESETS[t.kind].label.replace(/ \(\d+\)/, '')} · {seated.length} of {t.capacity} seated · {bride} bride, {seated.length - bride} groom</div></div>
       <div className="panel-body">
         <TextField label="Name" value={t.name} onCommit={(name) => void updateTable(t.id, { name })} />
         <div className="field-row">
@@ -54,23 +65,34 @@ function TableInspector({ id }: { id: number }) {
           <div className="field"><label>Position (m)</label><input value={`${(t.x / 100).toFixed(1)}, ${(t.y / 100).toFixed(1)}`} readOnly /></div>
         </div>
 
+        {warnings.length > 0 && <>
+          <div className="section-title">Check</div>
+          <div className="chips">{warnings.map((w, i) => <span className="chip warn" key={i}>{w.text}</span>)}</div>
+        </>}
+
         <div className="section-title">Seats</div>
         <ul className="seat-list">
           {Array.from({ length: t.capacity }).map((_, i) => {
             const g = byseat.get(i)
             const fam = g ? families.find((f) => f.id === g.family_id) : null
+            const colour = g ? (colourMode === 'side' ? SIDE_COLOUR[g.invited_by] : fam?.colour ?? '#9a948c') : undefined
             return (
               <li key={i} className={over === i ? 'drop-target' : ''}
                 onDragOver={(e) => { e.preventDefault(); setOver(i) }} onDragLeave={() => setOver(null)}
                 onDrop={(e) => { e.preventDefault(); setOver(null); const fid = Number(e.dataTransfer.getData('family/id')); if (fid) { void seatFamily(t.id, fid); return } const gid = Number(e.dataTransfer.getData('guest/id')); if (gid) void seatGuest(gid, t.id, i) }}
                 onClick={() => { if (activeGuestId !== null) void seatGuest(activeGuestId, t.id, i); else if (g) setActiveGuest(g.id) }}>
-                <span className={'num' + (g ? ' filled' : '')} style={g ? { background: fam?.colour ?? '#9a948c' } : undefined}>{i + 1}</span>
-                <span className={'nm' + (g ? '' : ' empty')}>{g ? guestName(g) : 'Empty'}</span>
+                <span className={'num' + (g ? ' filled' : '')} style={colour ? { background: colour } : undefined}>{i + 1}</span>
+                <span className={'nm' + (g ? '' : ' empty')}>{g ? guestName(g) : 'Empty'}{g?.meal ? <small style={{ color: 'var(--muted)' }}> · {g.meal}</small> : null}</span>
                 {g && <button className="x" title="Unseat" onClick={(e) => { e.stopPropagation(); void seatGuest(g.id, null, null) }}>✕</button>}
               </li>
             )
           })}
         </ul>
+
+        <div className="section-title">Meals at this table</div>
+        <MealCounts guests={seated} />
+        {seated.some((g) => g.dietary) && <div className="chips" style={{ marginTop: 8 }}>{seated.filter((g) => g.dietary).map((g) => <span className="chip" key={g.id}>{guestName(g)}: {g.dietary}</span>)}</div>}
+
         <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
           <button className="btn danger" onClick={() => { if (confirm(`Delete ${t.name}? Seated guests go back to the list.`)) void deleteTable(t.id) }}>Delete table</button>
         </div>
@@ -107,13 +129,39 @@ function ElementInspector({ id }: { id: number }) {
   )
 }
 
+function ShareLink() {
+  const [url, setUrl] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { api.lanIp().then(({ ip }) => setUrl(`http://${ip}:${window.location.port || 80}/view`)).catch(() => setUrl(null)) }, [])
+  if (!url) return null
+  return (
+    <div className="field">
+      <label>Read only link (same wifi)</label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input value={url} readOnly onFocus={(e) => e.target.select()} />
+        <button className="btn sm" onClick={() => { void navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>{copied ? 'Copied' : 'Copy'}</button>
+      </div>
+    </div>
+  )
+}
+
 function RoomInspector() {
-  const { room, updateRoom, guests, tables, families } = useStore()
+  const { room, updateRoom, guests, tables, families, colourMode, setColourMode, autoSeat, restore } = useStore()
+  const fileRef = useRef<HTMLInputElement>(null)
   const seated = guests.filter((g) => g.table_id !== null).length
   const capacity = tables.reduce((n, t) => n + t.capacity, 0)
-  const declined = guests.filter((g) => g.rsvp === 'no')
-  const seatedDeclined = declined.filter((g) => g.table_id !== null)
-  const dietary = guests.filter((g) => g.dietary.trim())
+  const warnings = useMemo(() => computeWarnings(guests, tables, families), [guests, tables, families])
+  const count = (f: (g: Guest) => boolean) => guests.filter(f).length
+  const downloadBackup = async () => {
+    const plan = await api.backup()
+    const blob = new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' })
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `table-plan-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click()
+  }
+  const restoreFile = async (f: File) => {
+    const plan = JSON.parse(await f.text()) as Plan
+    if (!plan.guests || !plan.tables) { alert('That file is not a table plan backup.'); return }
+    if (confirm(`Replace everything with this backup (${plan.guests.length} guests, ${plan.tables.length} tables)? This cannot be undone.`)) await restore(plan)
+  }
   return (
     <>
       <div className="panel-head"><h2>Reception room</h2><div className="sub">Select a table or feature to edit it</div></div>
@@ -123,15 +171,27 @@ function RoomInspector() {
           <NumberField label="Length (m)" value={room.width / 100} step={0.5} onCommit={(m) => void updateRoom({ width: Math.max(400, Math.round(m * 100)) })} />
           <NumberField label="Width (m)" value={room.height / 100} step={0.5} onCommit={(m) => void updateRoom({ height: Math.max(300, Math.round(m * 100)) })} />
         </div>
+        <TextField label="Meal options (comma separated)" value={room.meal_options} hint="Meat, Vegetarian, Vegan, Child" onCommit={(meal_options) => void updateRoom({ meal_options })} />
+        <div className="field">
+          <label>Colour seats by</label>
+          <div className="seg">
+            <button className={colourMode === 'family' ? 'on' : ''} onClick={() => setColourMode('family')}>Family</button>
+            <button className={colourMode === 'side' ? 'on' : ''} onClick={() => setColourMode('side')}>Bride / groom</button>
+          </div>
+        </div>
 
         <div className="section-title">Summary</div>
         <div className="kv"><span>Guests</span><span>{guests.length}</span></div>
-        <div className="kv"><span>Seated</span><span>{seated}</span></div>
-        <div className="kv"><span>Still to seat</span><span>{guests.length - seated}</span></div>
+        <div className="kv"><span>Bride's guests / groom's guests</span><span>{count((g) => g.invited_by === 'bride')} / {count((g) => g.invited_by === 'groom')}</span></div>
+        <div className="kv"><span>Seated / still to seat</span><span>{seated} / {guests.length - seated}</span></div>
+        {(Object.keys(STATUS_LABEL) as (keyof typeof STATUS_LABEL)[]).map((k) => <div className="kv" key={k}><span>{STATUS_LABEL[k]}</span><span>{count((g) => g.rsvp === k)}</span></div>)}
+        <div className="kv"><span>Children / high chairs</span><span>{count((g) => g.is_child)} / {count((g) => g.high_chair)}</span></div>
         <div className="kv"><span>Floor area</span><span>{Math.round(room.width * room.height / 10000)} m{'\u00B2'}</span></div>
-        <div className="kv"><span>Tables</span><span>{tables.length}</span></div>
-        <div className="kv"><span>Total seats</span><span>{capacity}</span></div>
+        <div className="kv"><span>Tables / total seats</span><span>{tables.length} / {capacity}</span></div>
         <div className="kv"><span>Spare seats</span><span style={{ color: capacity - guests.length < 0 ? 'var(--danger)' : undefined }}>{capacity - guests.length}</span></div>
+
+        <div className="section-title">Meals (seated guests)</div>
+        <MealCounts guests={guests.filter((g) => g.table_id !== null)} />
 
         {families.length > 0 && <>
           <div className="section-title">By family</div>
@@ -141,11 +201,17 @@ function RoomInspector() {
           })}
         </>}
 
-        {(seatedDeclined.length > 0 || dietary.length > 0) && <div className="section-title">Things to check</div>}
-        <div className="chips">
-          {seatedDeclined.map((g) => <span className="chip warn" key={g.id}>{guestName(g)} declined but is seated</span>)}
-          {dietary.map((g) => <span className="chip" key={g.id}>{guestName(g)}: {g.dietary}</span>)}
+        <div className="section-title">Things to check{warnings.length ? ` (${warnings.length})` : ''}</div>
+        {warnings.length === 0 ? <div style={{ color: 'var(--muted)' }}>Nothing flagged.</div> : <div className="chips">{warnings.map((w, i) => <span className="chip warn" key={i}>{w.text}</span>)}</div>}
+
+        <div className="section-title">Tools</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <button className="btn" onClick={() => { if (confirm('Seat everyone who is unseated, keeping families together? You can undo afterwards.')) void autoSeat(null) }}>⚡ Auto seat everyone unseated</button>
+          <button className="btn" onClick={() => void downloadBackup()}>Download backup (JSON)</button>
+          <button className="btn" onClick={() => fileRef.current?.click()}>Restore from backup…</button>
+          <input ref={fileRef} type="file" accept=".json" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void restoreFile(f); e.target.value = '' }} />
         </div>
+        <div style={{ marginTop: 12 }}><ShareLink /></div>
       </div>
     </>
   )

@@ -1,26 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Stage, Layer, Rect, Line, Group, Circle, Text } from 'react-konva'
 import type Konva from 'konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { useStore, guestName } from '../store'
 import { seatPositions, seatWorldPositions, tableShape, SEAT_R, SEAT_GAP, initials } from '../geometry'
-import { ELEMENT_PRESETS } from '../types'
+import { ELEMENT_PRESETS, SIDE_COLOUR } from '../types'
 import type { Guest, RoomElement, Table } from '../types'
 import { canvasApi } from './canvasApi'
+import { computeWarnings } from '../warnings'
 
 const GOLD = '#B8955A'
 const FOREST = '#2F4A3A'
 
-function TableNode({ t, guests, selected }: { t: Table; guests: Guest[]; selected: boolean }) {
-  const { select, moveTable, seatGuest, activeGuestId, setActiveGuest, families } = useStore()
+function TableNode({ t, guests, selected, warn }: { t: Table; guests: Guest[]; selected: boolean; warn: number }) {
+  const { select, moveTable, seatGuest, activeGuestId, setActiveGuest, families, colourMode, readOnly } = useStore()
   const shape = tableShape(t.kind, t.capacity)
   const seats = seatPositions(t.kind, t.capacity)
   const byseat = new Map(guests.map((g) => [g.seat, g]))
-  const famColour = (g: Guest) => families.find((f) => f.id === g.family_id)?.colour ?? '#8a8a8a'
+  const famColour = (g: Guest) => colourMode === 'side' ? SIDE_COLOUR[g.invited_by] : families.find((f) => f.id === g.family_id)?.colour ?? '#8a8a8a'
 
   const onSeatClick = (i: number, e: KonvaEventObject<MouseEvent>) => {
     e.cancelBubble = true
     const occupant = byseat.get(i)
+    if (readOnly) { select({ type: 'table', id: t.id }); return }
     if (activeGuestId !== null) {
       void seatGuest(activeGuestId, t.id, i)
     } else if (occupant) {
@@ -32,7 +34,7 @@ function TableNode({ t, guests, selected }: { t: Table; guests: Guest[]; selecte
 
   return (
     <Group
-      x={t.x} y={t.y} rotation={t.rotation} draggable
+      x={t.x} y={t.y} rotation={t.rotation} draggable={!readOnly}
       onClick={() => select({ type: 'table', id: t.id })}
       onTap={() => select({ type: 'table', id: t.id })}
       onDragStart={() => select({ type: 'table', id: t.id })}
@@ -50,6 +52,12 @@ function TableNode({ t, guests, selected }: { t: Table; guests: Guest[]; selecte
         <Text text={`${guests.length} / ${t.capacity}`} fontFamily="Inter, sans-serif" fontSize={18} fill="#8a8580"
           width={shape.w} x={-shape.w / 2} y={12} align="center" listening={false} />
       </Group>
+      {warn > 0 && (
+        <Group x={shape.w / 2 - 6} y={-shape.h / 2 + 6} rotation={-t.rotation} listening={false}>
+          <Circle radius={22} fill="#D29A5B" stroke="#fff" strokeWidth={3} />
+          <Text text={String(warn)} fontSize={20} fontStyle="700" fontFamily="Inter, sans-serif" fill="#fff" width={44} height={44} offsetX={22} offsetY={22} align="center" verticalAlign="middle" />
+        </Group>
+      )}
       {seats.map((p, i) => {
         const g = byseat.get(i)
         const isActive = g && g.id === activeGuestId
@@ -58,7 +66,7 @@ function TableNode({ t, guests, selected }: { t: Table; guests: Guest[]; selecte
             <Circle radius={SEAT_R} fill={g ? famColour(g) : '#f6f3ee'} stroke={isActive ? GOLD : g ? 'rgba(0,0,0,0.12)' : '#cfc8bc'}
               strokeWidth={isActive ? 3 : 1} dash={g ? undefined : [3, 3]} />
             {g && (
-              <Text text={initials(g.first_name, g.last_name)} rotation={-t.rotation} fontSize={17} fontStyle="600" fontFamily="Inter, sans-serif" fill="#fff"
+              <Text text={g.plus_one_of ? '+1' : initials(g.first_name, g.last_name)} rotation={-t.rotation} fontSize={17} fontStyle="600" fontFamily="Inter, sans-serif" fill="#fff"
                 width={SEAT_R * 2} height={SEAT_R * 2} offsetX={SEAT_R} offsetY={SEAT_R} align="center" verticalAlign="middle" listening={false} />
             )}
           </Group>
@@ -69,11 +77,11 @@ function TableNode({ t, guests, selected }: { t: Table; guests: Guest[]; selecte
 }
 
 function ElementNode({ e, selected }: { e: RoomElement; selected: boolean }) {
-  const { select, moveElement } = useStore()
+  const { select, moveElement, readOnly } = useStore()
   const preset = ELEMENT_PRESETS[e.kind] ?? ELEMENT_PRESETS.custom
   const dark = ['dj', 'bar', 'wall', 'stage'].includes(e.kind)
   return (
-    <Group x={e.x} y={e.y} rotation={e.rotation} draggable
+    <Group x={e.x} y={e.y} rotation={e.rotation} draggable={!readOnly}
       onClick={() => select({ type: 'element', id: e.id })}
       onTap={() => select({ type: 'element', id: e.id })}
       onDragStart={() => select({ type: 'element', id: e.id })}
@@ -106,7 +114,12 @@ export default function FloorPlan() {
   const [size, setSize] = useState({ w: 800, h: 600 })
   const [view, setView] = useState({ x: 40, y: 40, scale: 0.6 })
   const [dropping, setDropping] = useState(false)
-  const { room, tables, elements, guests, selection, select, seatGuest, seatFamily, activeGuestId, setActiveGuest, loaded } = useStore()
+  const { room, tables, elements, guests, families, selection, select, seatGuest, seatFamily, activeGuestId, setActiveGuest, loaded, readOnly } = useStore()
+  const warnByTable = useMemo(() => {
+    const m = new Map<number, number>()
+    for (const w of computeWarnings(guests, tables, families)) for (const id of new Set(w.table_ids)) m.set(id, (m.get(id) ?? 0) + 1)
+    return m
+  }, [guests, tables, families])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -197,6 +210,7 @@ export default function FloorPlan() {
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault(); setDropping(false)
+    if (readOnly) return
     const p = toWorld(e.clientX, e.clientY)
     const familyId = Number(e.dataTransfer.getData('family/id'))
     if (familyId) {
@@ -236,7 +250,7 @@ export default function FloorPlan() {
           <Text text={`${(room.width / 100).toFixed(1)} m`} x={0} y={-30} width={room.width} align="center" fontFamily="Inter, sans-serif" fontSize={18} fill="#9a948c" listening={false} />
           <Text text={`${(room.height / 100).toFixed(1)} m`} x={-30} y={room.height} width={room.height} align="center" rotation={-90} fontFamily="Inter, sans-serif" fontSize={18} fill="#9a948c" listening={false} />
           {elements.map((e) => <ElementNode key={e.id} e={e} selected={selection?.type === 'element' && selection.id === e.id} />)}
-          {tables.map((t) => <TableNode key={t.id} t={t} guests={guestsByTable.get(t.id) ?? []} selected={selection?.type === 'table' && selection.id === t.id} />)}
+          {tables.map((t) => <TableNode key={t.id} t={t} guests={guestsByTable.get(t.id) ?? []} selected={selection?.type === 'table' && selection.id === t.id} warn={warnByTable.get(t.id) ?? 0} />)}
         </Layer>
       </Stage>
       <div className="canvas-tools">
@@ -244,8 +258,13 @@ export default function FloorPlan() {
         <button className="btn sm ghost" onClick={fit} title="Fit to screen">Fit</button>
         <button className="btn sm ghost" onClick={() => canvasApi.zoom(1)} title="Zoom in">+</button>
       </div>
+      {readOnly && selection?.type === 'table' && (() => { const t = tables.find((x) => x.id === selection.id); const gs = guestsByTable.get(selection.id) ?? []; return t ? (
+        <div className="canvas-popover"><b>{t.name}</b><ol>{[...gs].sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0)).map((g) => <li key={g.id} value={(g.seat ?? 0) + 1}>{guestName(g)}</li>)}</ol>{gs.length === 0 && <div style={{ color: 'var(--muted)' }}>Nobody seated yet</div>}</div>
+      ) : null })()}
       <div className="canvas-hint">
-        {activeGuest ? (
+        {readOnly ? (
+          <>Read only. Scroll to zoom, drag the background to pan, tap a table to see who is on it.</>
+        ) : activeGuest ? (
           <>Click a seat to place <b>{guestName(activeGuest)}</b>, or press Escape to cancel.</>
         ) : (
           <>Drag a guest onto a seat, or a whole family onto a table. Click a seated guest to pick them up. Grid squares are 1 m. Scroll to zoom, drag the background to pan, <b>R</b> rotates, <b>Delete</b> removes.</>

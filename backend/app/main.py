@@ -1,6 +1,12 @@
-from fastapi import Depends, FastAPI, HTTPException
+import csv
+import io
+import socket
+from collections import defaultdict
+
+from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from . import models as m
@@ -8,11 +14,14 @@ from . import schemas as s
 from .db import Base, engine, get_db
 
 CAPACITY = {"round": 10, "long": 16, "sweetheart": 2}
+STATUSES = {"not_invited", "invited", "yes", "no"}
+SIDES = {"bride", "groom"}
+FAMILY_COLOURS = ["#6F8F6B", "#B8955A", "#C97C7C", "#6C8EAD", "#9C7BB5", "#D29A5B", "#5E9E99", "#A6716B", "#7C8C5A", "#8A7CA8"]
 
 app = FastAPI(title="Wedding Table Planner API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+):\d+",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -21,6 +30,14 @@ app.add_middleware(
 @app.on_event("startup")
 def startup() -> None:
     Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for table, column, ddl in m.MIGRATIONS:
+            cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            if column not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+        conn.execute(text("UPDATE guests SET rsvp = 'invited' WHERE rsvp = 'pending'"))
+        conn.execute(text("UPDATE guests SET keep_with = '[]' WHERE keep_with IS NULL"))
+        conn.execute(text("UPDATE guests SET keep_apart = '[]' WHERE keep_apart IS NULL"))
     with Session(engine) as db:
         if db.get(m.Room, 1) is None:
             db.add(m.Room(id=1, name="Reception", width=6500, height=1500))
@@ -39,9 +56,12 @@ def _apply(obj, data: dict):
         setattr(obj, k, v)
 
 
+def _name(g: m.Guest) -> str:
+    return f"{g.first_name} {g.last_name}".strip()
+
+
 # ---------- Whole plan ----------
-@app.get("/api/plan", response_model=s.PlanOut)
-def get_plan(db: Session = Depends(get_db)):
+def _plan(db: Session) -> s.PlanOut:
     return s.PlanOut(
         room=db.get(m.Room, 1),
         families=db.scalars(select(m.Family).order_by(m.Family.name)).all(),
@@ -49,6 +69,11 @@ def get_plan(db: Session = Depends(get_db)):
         tables=db.scalars(select(m.Table).order_by(m.Table.id)).all(),
         elements=db.scalars(select(m.RoomElement).order_by(m.RoomElement.id)).all(),
     )
+
+
+@app.get("/api/plan", response_model=s.PlanOut)
+def get_plan(db: Session = Depends(get_db)):
+    return _plan(db)
 
 
 @app.put("/api/layout")
@@ -75,6 +100,19 @@ def update_room(body: s.RoomUpdate, db: Session = Depends(get_db)):
     _apply(room, body.model_dump(exclude_unset=True))
     db.commit()
     return room
+
+
+@app.get("/api/lan-ip")
+def lan_ip():
+    """The address other devices on the same wifi can use to open the read only view."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("10.255.255.255", 1))
+        ip = sock.getsockname()[0]
+        sock.close()
+    except OSError:
+        ip = "127.0.0.1"
+    return {"ip": ip}
 
 
 # ---------- Families ----------
@@ -104,9 +142,18 @@ def delete_family(id: int, db: Session = Depends(get_db)):
 
 
 # ---------- Guests ----------
+def _validate_guest(data: dict):
+    if "rsvp" in data and data["rsvp"] not in STATUSES:
+        raise HTTPException(400, "rsvp must be not_invited, invited, yes or no")
+    if "invited_by" in data and data["invited_by"] not in SIDES:
+        raise HTTPException(400, "invited_by must be bride or groom")
+
+
 @app.post("/api/guests", response_model=s.GuestOut, status_code=201)
 def create_guest(body: s.GuestIn, db: Session = Depends(get_db)):
-    g = m.Guest(**body.model_dump())
+    data = body.model_dump()
+    _validate_guest(data)
+    g = m.Guest(**data)
     db.add(g)
     db.commit()
     return g
@@ -114,18 +161,50 @@ def create_guest(body: s.GuestIn, db: Session = Depends(get_db)):
 
 @app.post("/api/guests/bulk", response_model=list[s.GuestOut], status_code=201)
 def create_guests_bulk(body: list[s.GuestIn], db: Session = Depends(get_db)):
-    guests = [m.Guest(**b.model_dump()) for b in body]
+    guests = []
+    for b in body:
+        data = b.model_dump()
+        _validate_guest(data)
+        guests.append(m.Guest(**data))
     db.add_all(guests)
     db.commit()
     return guests
 
 
-@app.patch("/api/guests/{id}", response_model=s.GuestOut)
+@app.patch("/api/guests/{id}", response_model=list[s.GuestOut])
 def update_guest(id: int, body: s.GuestUpdate, db: Session = Depends(get_db)):
+    """Returns the guest plus any plus ones, which follow the host's family, side and status."""
     g = _get(db, m.Guest, id)
-    _apply(g, body.model_dump(exclude_unset=True))
+    data = body.model_dump(exclude_unset=True)
+    _validate_guest(data)
+    for key in ("keep_with", "keep_apart"):
+        if key in data:
+            data[key] = [i for i in data[key] if i != g.id and db.get(m.Guest, i)]
+    _apply(g, data)
+    changed = [g]
+    for p in db.scalars(select(m.Guest).where(m.Guest.plus_one_of == g.id)).all():
+        p.family_id, p.invited_by, p.rsvp = g.family_id, g.invited_by, g.rsvp
+        p.last_name = _name(g)
+        changed.append(p)
     db.commit()
-    return g
+    return changed
+
+
+@app.put("/api/guests/{id}/plus-ones", response_model=s.PlanOut)
+def set_plus_ones(id: int, body: s.PlusOnes, db: Session = Depends(get_db)):
+    """Keep exactly `count` placeholder guests attached to this host. Each takes a seat like a real guest."""
+    g = _get(db, m.Guest, id)
+    if g.plus_one_of is not None:
+        raise HTTPException(400, "A plus one cannot have plus ones")
+    count = max(0, min(10, body.count))
+    existing = db.scalars(select(m.Guest).where(m.Guest.plus_one_of == g.id).order_by(m.Guest.id)).all()
+    for extra in existing[count:]:
+        db.delete(extra)
+    for _ in range(count - len(existing)):
+        db.add(m.Guest(first_name="Guest of", last_name=_name(g), family_id=g.family_id, invited_by=g.invited_by,
+                       rsvp=g.rsvp, plus_one_of=g.id))
+    db.commit()
+    return _plan(db)
 
 
 @app.put("/api/guests/{id}/seat", response_model=list[s.GuestOut])
@@ -151,6 +230,29 @@ def assign_seat(id: int, body: s.SeatAssign, db: Session = Depends(get_db)):
     return changed
 
 
+@app.put("/api/seating", response_model=list[s.GuestOut])
+def set_seating(body: list[s.SeatRow], db: Session = Depends(get_db)):
+    """Set several guests' seats in one go (used by undo). Fails if two guests would share a seat."""
+    rows = {r.id: r for r in body}
+    guests = [g for g in db.scalars(select(m.Guest)).all()]
+    final = {}
+    for g in guests:
+        r = rows.get(g.id)
+        tid, seat = (r.table_id, r.seat) if r else (g.table_id, g.seat)
+        if tid is not None:
+            if (tid, seat) in final:
+                raise HTTPException(409, f"Seat {seat} at table {tid} is claimed twice")
+            final[(tid, seat)] = g.id
+    changed = []
+    for g in guests:
+        r = rows.get(g.id)
+        if r and (g.table_id, g.seat) != (r.table_id, r.seat):
+            g.table_id, g.seat = r.table_id, r.seat
+            changed.append(g)
+    db.commit()
+    return changed
+
+
 @app.put("/api/tables/{id}/seat-family", response_model=s.SeatFamilyOut)
 def seat_family(id: int, body: s.SeatFamily, db: Session = Depends(get_db)):
     """Seat every guest in a family at this table, filling free seats. Members already here stay put."""
@@ -158,7 +260,6 @@ def seat_family(id: int, body: s.SeatFamily, db: Session = Depends(get_db)):
     members = db.scalars(select(m.Guest).where(m.Guest.family_id == body.family_id).order_by(m.Guest.last_name, m.Guest.first_name)).all()
     taken = {g.seat for g in table.guests if g.seat is not None}
     free = [i for i in range(table.capacity) if i not in taken]
-    # unseated guests first, then those seated elsewhere
     movers = [g for g in members if g.table_id is None] + [g for g in members if g.table_id not in (None, table.id)]
     changed = []
     for g in movers:
@@ -170,9 +271,112 @@ def seat_family(id: int, body: s.SeatFamily, db: Session = Depends(get_db)):
     return s.SeatFamilyOut(guests=changed, unplaced=len(movers) - len(changed))
 
 
+@app.post("/api/autoseat", response_model=s.PlanOut)
+def autoseat(body: s.AutoSeat, db: Session = Depends(get_db)):
+    """Seat everyone unseated (or one family), keeping families and keep-with pairs together and
+    honouring keep-apart. Declined and not yet invited guests are left out."""
+    guests = db.scalars(select(m.Guest)).all()
+    by_id = {g.id: g for g in guests}
+    tables = db.scalars(select(m.Table).order_by(m.Table.id)).all()
+    pool = [g for g in guests if g.table_id is None and g.rsvp in ("invited", "yes")]
+    if body.family_id is not None:
+        pool = [g for g in pool if g.family_id == body.family_id]
+    pool_ids = {g.id for g in pool}
+
+    # Union find: family, keep_with and plus ones all bind people into one group
+    parent = {g.id: g.id for g in pool}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a, b):
+        if a in parent and b in parent:
+            parent[find(a)] = find(b)
+
+    fam_first: dict[int, int] = {}
+    for g in pool:
+        if g.family_id is not None:
+            if g.family_id in fam_first:
+                union(g.id, fam_first[g.family_id])
+            else:
+                fam_first[g.family_id] = g.id
+        for other in g.keep_with:
+            union(g.id, other)
+        if g.plus_one_of is not None:
+            union(g.id, g.plus_one_of)
+    groups: dict[int, list[m.Guest]] = defaultdict(list)
+    for g in pool:
+        groups[find(g.id)].append(g)
+    # A keep-apart pair inside one family cannot share a group: pull the second person out on their own
+    split_out: list[list[m.Guest]] = []
+    for group in groups.values():
+        ids = {g.id for g in group}
+        for g in list(group):
+            if g in group and any(o in ids and o != g.id and by_id[o] in group for o in g.keep_apart):
+                group.remove(g)
+                split_out.append([g])
+    ordered = sorted([grp for grp in groups.values() if grp] + split_out, key=len, reverse=True)
+
+    seated_at: dict[int, list[m.Guest]] = defaultdict(list)
+    for g in guests:
+        if g.table_id is not None:
+            seated_at[g.table_id].append(g)
+    free: dict[int, list[int]] = {}
+    for t in tables:
+        taken = {g.seat for g in seated_at[t.id]}
+        free[t.id] = [i for i in range(t.capacity) if i not in taken]
+
+    def conflicts(group, tid) -> bool:
+        there = seated_at[tid]
+        for g in group:
+            for other in there:
+                if other.id in g.keep_apart or g.id in other.keep_apart:
+                    return True
+        return False
+
+    def place(g, tid):
+        g.table_id, g.seat = tid, free[tid].pop(0)
+        seated_at[tid].append(g)
+
+    for group in ordered:
+        fams = {g.family_id for g in group if g.family_id is not None}
+        candidates = [t for t in tables if len(free[t.id]) >= len(group) and not conflicts(group, t.id)]
+        if candidates:
+            # prefer a table where this family already has people, then the tightest fit
+            def score(t):
+                same_family = any(x.family_id in fams for x in seated_at[t.id])
+                return (0 if same_family else 1, len(free[t.id]) - len(group), t.id)
+            best = min(candidates, key=score)
+            for g in group:
+                place(g, best.id)
+            continue
+        # no single table fits: split across tables with the most room, keeping people together where possible
+        remaining = list(group)
+        for t in sorted(tables, key=lambda t: -len(free[t.id])):
+            if not remaining:
+                break
+            if conflicts(remaining, t.id):
+                continue
+            while remaining and free[t.id]:
+                place(remaining.pop(0), t.id)
+    db.commit()
+    return _plan(db)
+
+
 @app.delete("/api/guests/{id}", status_code=204)
 def delete_guest(id: int, db: Session = Depends(get_db)):
-    db.delete(_get(db, m.Guest, id))
+    g = _get(db, m.Guest, id)
+    for p in db.scalars(select(m.Guest).where(m.Guest.plus_one_of == g.id)).all():
+        db.delete(p)
+    for other in db.scalars(select(m.Guest)).all():
+        if id in (other.keep_with or []):
+            other.keep_with = [i for i in other.keep_with if i != id]
+        if id in (other.keep_apart or []):
+            other.keep_apart = [i for i in other.keep_apart if i != id]
+    db.delete(g)
     db.commit()
 
 
@@ -237,9 +441,176 @@ def health():
     return {"ok": True}
 
 
-# ---------- Sample data ----------
+# ---------- Excel export / import ----------
+STATUS_LABEL = {"not_invited": "Not invited", "invited": "Invited", "yes": "Attending", "no": "Declined"}
+STATUS_FROM_LABEL = {v.lower(): k for k, v in STATUS_LABEL.items()} | {"pending": "invited", "yes": "yes", "no": "no", "accepted": "yes", "declined": "no", "invited": "invited", "not invited": "not_invited"}
 
 
+@app.get("/api/export.xlsx")
+def export_xlsx(db: Session = Depends(get_db)):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    plan = _plan(db)
+    fam = {f.id: f.name for f in plan.families}
+    tab = {t.id: t for t in plan.tables}
+    wb = Workbook()
+    head_font = Font(bold=True, color="FFFFFF", name="Calibri")
+    head_fill = PatternFill("solid", fgColor="2F4A3A")
+
+    def sheet(ws, headers, rows):
+        ws.append(headers)
+        for c in ws[1]:
+            c.font, c.fill = head_font, head_fill
+        for r in rows:
+            ws.append(r)
+        for i, h in enumerate(headers, start=1):
+            width = max([len(str(h))] + [len(str(r[i - 1])) for r in rows if r[i - 1] is not None]) + 2
+            ws.column_dimensions[get_column_letter(i)].width = min(40, width)
+        ws.freeze_panes = "A2"
+
+    ws = wb.active
+    ws.title = "Guests"
+    sheet(ws, ["First name", "Last name", "Family", "Invited by", "Status", "Table", "Seat", "Meal", "Dietary", "Child", "High chair", "Plus one of", "Notes"], [
+        [g.first_name, g.last_name, fam.get(g.family_id, ""), g.invited_by.title(), STATUS_LABEL.get(g.rsvp, g.rsvp),
+         tab[g.table_id].name if g.table_id in tab else "", (g.seat + 1) if g.seat is not None else "", g.meal, g.dietary,
+         "Yes" if g.is_child else "", "Yes" if g.high_chair else "", g.last_name if g.plus_one_of else "", g.notes]
+        for g in plan.guests
+    ])
+
+    by_table = defaultdict(list)
+    for g in plan.guests:
+        if g.table_id is not None:
+            by_table[g.table_id].append(g)
+    rows = []
+    for t in plan.tables:
+        seated = sorted(by_table[t.id], key=lambda g: g.seat or 0)
+        if not seated:
+            rows.append([t.name, t.kind.title(), t.capacity, 0, "", "", "", "", ""])
+        for g in seated:
+            rows.append([t.name, t.kind.title(), t.capacity, len(seated), g.seat + 1, f"{g.first_name} {g.last_name}".strip(), fam.get(g.family_id, ""), g.meal, g.dietary])
+    sheet(wb.create_sheet("By table"), ["Table", "Shape", "Seats", "Seated", "Seat", "Guest", "Family", "Meal", "Dietary"], rows)
+
+    meals = sorted({g.meal for g in plan.guests if g.meal})
+    rows = []
+    for t in plan.tables:
+        counts = defaultdict(int)
+        for g in by_table[t.id]:
+            counts[g.meal or "(none)"] += 1
+        rows.append([t.name, len(by_table[t.id])] + [counts.get(mo, 0) for mo in meals] + [counts.get("(none)", 0)])
+    total = ["Total", len([g for g in plan.guests if g.table_id is not None])] + [sum(r[2 + i] for r in rows) for i in range(len(meals) + 1)]
+    sheet(wb.create_sheet("Meals"), ["Table", "Seated"] + meals + ["No choice"], rows + [total])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": 'attachment; filename="seating-plan.xlsx"'})
+
+
+def _rows_from_upload(file: UploadFile) -> list[dict]:
+    raw = file.file.read()
+    name = (file.filename or "").lower()
+    if name.endswith(".csv") or name.endswith(".txt"):
+        text_ = raw.decode("utf-8-sig", errors="replace")
+        reader = csv.reader(io.StringIO(text_))
+        rows = [r for r in reader if any(c.strip() for c in r)]
+    else:
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        ws = wb.active
+        rows = [[("" if c is None else str(c)) for c in r] for r in ws.iter_rows(values_only=True)]
+        rows = [r for r in rows if any(c.strip() for c in r)]
+    if not rows:
+        return []
+    headers = [h.strip().lower() for h in rows[0]]
+    return [dict(zip(headers, [c.strip() for c in r])) for r in rows[1:]]
+
+
+def _pick(row: dict, *keys: str) -> str:
+    for k in keys:
+        if k in row and row[k]:
+            return row[k]
+    return ""
+
+
+@app.post("/api/import", response_model=s.ImportOut)
+def import_guests(file: UploadFile, db: Session = Depends(get_db)):
+    """Import guests from .xlsx or .csv. Columns (any order, case ignored): First name, Last name (or Name),
+    Family, Invited by, Status, Meal, Dietary, Child, High chair, Notes. Families are created as needed and
+    names already in the list are skipped."""
+    rows = _rows_from_upload(file)
+    if not rows:
+        raise HTTPException(400, "No rows found. The first row must be column headings.")
+    families = {f.name.lower(): f for f in db.scalars(select(m.Family)).all()}
+    existing = {_name(g).lower() for g in db.scalars(select(m.Guest)).all()}
+    added = skipped = created = 0
+    for row in rows:
+        first = _pick(row, "first name", "first", "firstname")
+        last = _pick(row, "last name", "last", "surname", "lastname")
+        if not first and not last:
+            full = _pick(row, "name", "guest", "full name")
+            if not full:
+                continue
+            first, _, last = full.partition(" ")
+        key = f"{first} {last}".strip().lower()
+        if key in existing:
+            skipped += 1
+            continue
+        fam_name = _pick(row, "family", "group", "household")
+        fam = None
+        if fam_name:
+            fam = families.get(fam_name.lower())
+            if fam is None:
+                fam = m.Family(name=fam_name, colour=FAMILY_COLOURS[len(families) % len(FAMILY_COLOURS)])
+                db.add(fam)
+                db.flush()
+                families[fam_name.lower()] = fam
+                created += 1
+        side = _pick(row, "invited by", "side", "invited").lower()
+        side = "bride" if side.startswith("b") else "groom"
+        status = STATUS_FROM_LABEL.get(_pick(row, "status", "rsvp").lower(), "invited")
+        yes = lambda v: v.strip().lower() in ("yes", "y", "true", "1", "x")  # noqa: E731
+        db.add(m.Guest(first_name=first, last_name=last, family_id=fam.id if fam else None, invited_by=side, rsvp=status,
+                       meal=_pick(row, "meal", "meal choice"), dietary=_pick(row, "dietary", "dietary needs", "diet", "allergies"),
+                       is_child=yes(_pick(row, "child", "is child")), high_chair=yes(_pick(row, "high chair", "highchair")),
+                       notes=_pick(row, "notes", "note")))
+        existing.add(key)
+        added += 1
+    db.commit()
+    return s.ImportOut(plan=_plan(db), added=added, skipped=skipped, families_created=created)
+
+
+# ---------- Backup / restore ----------
+@app.get("/api/backup", response_model=s.PlanOut)
+def backup(db: Session = Depends(get_db)):
+    return _plan(db)
+
+
+@app.post("/api/restore", response_model=s.PlanOut)
+def restore(body: s.PlanOut, db: Session = Depends(get_db)):
+    """Replace everything with a backup file. Ids are kept so seats, families and plus ones still line up."""
+    for model in (m.Guest, m.Table, m.RoomElement, m.Family):
+        for row in db.scalars(select(model)).all():
+            db.delete(row)
+    db.flush()
+    room = db.get(m.Room, 1)
+    room.name, room.width, room.height, room.meal_options = body.room.name, body.room.width, body.room.height, body.room.meal_options
+    db.add_all(m.Family(**f.model_dump()) for f in body.families)
+    db.add_all(m.Table(**t.model_dump()) for t in body.tables)
+    db.add_all(m.RoomElement(**e.model_dump()) for e in body.elements)
+    db.flush()
+    hosts = [g for g in body.guests if g.plus_one_of is None]
+    extras = [g for g in body.guests if g.plus_one_of is not None]
+    db.add_all(m.Guest(**g.model_dump()) for g in hosts)
+    db.flush()
+    db.add_all(m.Guest(**g.model_dump()) for g in extras)
+    db.commit()
+    return _plan(db)
+
+
+# ---------- Layout reset ----------
 @app.post("/api/seed", response_model=s.PlanOut)
 def seed(db: Session = Depends(get_db)):
     """Reset the room layout (tables and features) to the Brooklands plan. Guests and families are kept but unseated."""
@@ -250,8 +621,7 @@ def seed(db: Session = Depends(get_db)):
             db.delete(row)
     db.commit()
     room = db.get(m.Room, 1)
-    # Estimated from the venue's stated layout (70 rounds, 4 across, 1.5 m centre walkway), all units in cm.
-    # Replace with the venue's measured figures when known.
+    # Estimated from the venue's stated layout, all units in cm. Replace with measured figures when known.
     room.name, room.width, room.height = "Brooklands Suite", 6500, 1500
 
     # Entrance in the middle of the right hand end wall. A 1.5 m walkway runs from it along the hall
@@ -282,7 +652,5 @@ def seed(db: Session = Depends(get_db)):
         m.RoomElement(kind="bar", label="Bar", x=6180, y=1410, width=560, height=120),
     ]
     db.add_all(elements)
-    db.flush()
-
     db.commit()
-    return get_plan(db)
+    return _plan(db)

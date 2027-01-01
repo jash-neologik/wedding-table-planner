@@ -4,7 +4,7 @@ import { ELEMENT_PRESETS, TABLE_PRESETS } from '../types'
 import type { ElementKind, TableKind } from '../types'
 import { canvasApi } from './canvasApi'
 
-function Menu({ label, children }: { label: string; children: (close: () => void) => React.ReactNode }) {
+function Menu({ label, children, primary }: { label: string; children: (close: () => void) => React.ReactNode; primary?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -15,14 +15,16 @@ function Menu({ label, children }: { label: string; children: (close: () => void
   }, [open])
   return (
     <div className="menu" ref={ref}>
-      <button className="btn" onClick={() => setOpen((o) => !o)}>{label} <span style={{ fontSize: 10, opacity: .6 }}>▾</span></button>
-      {open && <div className="menu-list">{children(() => setOpen(false))}</div>}
+      <button className={'btn' + (primary ? ' primary' : '')} onClick={() => setOpen((o) => !o)}>{label} <span style={{ fontSize: 10, opacity: .6 }}>▾</span></button>
+      {open && <div className="menu-list right">{children(() => setOpen(false))}</div>}
     </div>
   )
 }
 
+const openPrint = (kind: string) => window.open(`/print/${kind}`, '_blank')
+
 export default function TopBar() {
-  const { guests, tables, addTable, addElement, loadSample, room } = useStore()
+  const { guests, tables, addTable, addElement, loadSample, room, undo, undoStack } = useStore()
   const seated = guests.filter((g) => g.table_id !== null).length
   const centre = { x: room.width / 2, y: room.height / 2 }
   return (
@@ -39,6 +41,7 @@ export default function TopBar() {
           <span className="swatch" style={{ background: ELEMENT_PRESETS[k].fill }} />{ELEMENT_PRESETS[k].label}
         </button>
       ))}</Menu>
+      <button className="btn ghost" onClick={() => void undo()} disabled={!undoStack.length} title="Undo the last seating change (Ctrl+Z)">↶ Undo</button>
       <div className="spacer" />
       <div className="stats">
         <span><b>{guests.length}</b> guests</span>
@@ -47,7 +50,17 @@ export default function TopBar() {
         <span><b>{tables.length}</b> tables</span>
       </div>
       <button className="btn ghost" onClick={() => { if (confirm('Reset the room layout to the Brooklands plan? Guests are kept but will be unseated.')) void loadSample() }}>Reset layout</button>
-      <button className="btn primary" onClick={() => canvasApi.exportPng()}>Export PNG</button>
+      <Menu label="Export" primary>{(close) => (
+        <>
+          <button onClick={() => { window.location.href = '/api/export.xlsx'; close() }}>📊 Excel guest list (3 sheets)</button>
+          <button onClick={() => { openPrint('alpha'); close() }}>🔤 Seating chart, A to Z</button>
+          <button onClick={() => { openPrint('tables'); close() }}>🪑 Seating chart, by table</button>
+          <button onClick={() => { openPrint('placecards'); close() }}>🏷 Place cards</button>
+          <button onClick={() => { openPrint('tablecards'); close() }}>🔢 Table cards</button>
+          <button onClick={() => { canvasApi.exportPng(); close() }}>🖼 Floor plan as PNG</button>
+          <button onClick={() => { window.open('/view', '_blank'); close() }}>👀 Read only view</button>
+        </>
+      )}</Menu>
     </header>
   )
 }

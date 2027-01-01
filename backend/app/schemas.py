@@ -10,12 +10,14 @@ class RoomOut(ORM):
     name: str
     width: float
     height: float
+    meal_options: str
 
 
 class RoomUpdate(BaseModel):
     name: str | None = None
     width: float | None = None
     height: float | None = None
+    meal_options: str | None = None
 
 
 class FamilyIn(BaseModel):
@@ -41,10 +43,12 @@ class GuestIn(BaseModel):
     first_name: str
     last_name: str = ""
     family_id: int | None = None
-    rsvp: str = "pending"
+    rsvp: str = "invited"
+    invited_by: str = "groom"
     meal: str = ""
     dietary: str = ""
     is_child: bool = False
+    high_chair: bool = False
     notes: str = ""
 
 
@@ -53,9 +57,13 @@ class GuestUpdate(BaseModel):
     last_name: str | None = None
     family_id: int | None = None
     rsvp: str | None = None
+    invited_by: str | None = None
     meal: str | None = None
     dietary: str | None = None
     is_child: bool | None = None
+    high_chair: bool | None = None
+    keep_with: list[int] | None = None
+    keep_apart: list[int] | None = None
     notes: str | None = None
 
 
@@ -67,13 +75,24 @@ class GuestOut(ORM):
     table_id: int | None
     seat: int | None
     rsvp: str
+    invited_by: str
     meal: str
     dietary: str
     is_child: bool
+    high_chair: bool
+    plus_one_of: int | None
+    keep_with: list[int]
+    keep_apart: list[int]
     notes: str
 
 
 class SeatAssign(BaseModel):
+    table_id: int | None
+    seat: int | None
+
+
+class SeatRow(BaseModel):
+    id: int
     table_id: int | None
     seat: int | None
 
@@ -85,6 +104,14 @@ class SeatFamily(BaseModel):
 class SeatFamilyOut(BaseModel):
     guests: list[GuestOut]
     unplaced: int
+
+
+class PlusOnes(BaseModel):
+    count: int
+
+
+class AutoSeat(BaseModel):
+    family_id: int | None = None
 
 
 class TableIn(BaseModel):
@@ -164,3 +191,10 @@ class PlanOut(BaseModel):
     guests: list[GuestOut]
     tables: list[TableOut]
     elements: list[ElementOut]
+
+
+class ImportOut(BaseModel):
+    plan: PlanOut
+    added: int
+    skipped: int
+    families_created: int

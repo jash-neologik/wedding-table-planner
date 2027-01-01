@@ -34,7 +34,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The Vite dev server proxies `/api` to the backend on port 8000. The database is created automatically at `backend/planner.db`.
+Open http://localhost:5173 (or the port Vite prints if 5173 is taken). The Vite dev server proxies `/api` to the backend on port 8000. The database is created automatically at `backend/planner.db`.
 
 Click **Reset layout** in the top bar to lay the room out as the Brooklands plan. Guests are kept but unseated.
 
@@ -44,6 +44,17 @@ Click **Reset layout** in the top bar to lay the room out as the Brooklands plan
 * **Floor plan** (centre): add tables and room features from the top bar, drag them into place. Scroll to zoom, drag the background to pan. `R` rotates the selected item (`Shift+R` the other way), `Delete` removes it, `Escape` clears the selection.
 * **Inspector** (right): edit the selected table or feature, see and change who is in each seat, or edit the room size and see a summary when nothing is selected.
 * **Export PNG** downloads the plan as an image.
+
+## Features
+
+* **Guests**: families, bride or groom side per person, invitation status (not invited, invited, attending, declined), meal choice from a list you define, dietary needs, child and high chair flags, plus ones (placeholder guests that take a seat), keep together and keep apart, notes. Duplicate names are flagged when adding.
+* **Seating**: drag a guest to a seat or a family to a table, click to pick up and place, auto seat one family or everyone unseated (keeps families and keep together pairs together, honours keep apart), undo the last 30 seating changes (Ctrl+Z).
+* **Checks**: declined or uninvited guests who are seated, split families, keep apart pairs on one table, keep together pairs apart, plus ones away from their host, over full tables. Shown in the right panel and as an orange badge on the table.
+* **Colour seats** by family or by bride and groom side.
+* **Export**: Excel with Guests, By table and Meals sheets; printable seating chart A to Z and by table; place cards and table cards (print, or save as PDF from the browser); floor plan as PNG.
+* **Import** guests from Excel or CSV with columns such as First name, Last name, Family, Invited by, Status, Meal, Dietary, Child, High chair, Notes. Families are created as needed and names already present are skipped.
+* **Backup and restore** the whole plan as a JSON file.
+* **Read only view** at `/view` for guests and helpers: find your table and tap a table to see who is on it. The right panel shows the address other devices on the same wifi can use.
 
 ## API
 

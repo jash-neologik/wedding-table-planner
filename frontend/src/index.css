@@ -134,3 +134,51 @@ h1, h2, h3 { margin: 0; font-family: var(--font-display); font-weight: 600; lett
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 4px 9px; border-radius: 999px; background: var(--ivory); border: 1px solid var(--line); font-size: 12px; }
 .chip.warn { background: #fff4e5; border-color: #f0d9b5; color: #8a5a16; }
+
+/* ---- additions: sides, editor, segmented control, view and print pages ---- */
+.guest .tag.side { font-weight: 700; width: 18px; text-align: center; padding: 2px 0; color: #fff; }
+.guest .tag.side.bride { background: #C97C7C; }
+.guest .tag.side.groom { background: #6C8EAD; }
+.guest .tag.not_invited { background: #eee; color: #777; }
+.guest.plusone .n { font-style: italic; color: var(--muted); }
+.add-row.editor { margin: 4px 0 6px 20px; }
+.add-row .check { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; padding: 6px 4px; }
+.menu-list.right { left: auto; right: 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: #fff; padding: 6px 12px; font-size: 12.5px; }
+.seg button.on { background: var(--forest); color: #fff; }
+.canvas-popover { position: absolute; left: 16px; top: 16px; background: rgba(255,255,255,.96); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: var(--shadow); z-index: 5; max-height: 60%; overflow: auto; min-width: 200px; }
+.canvas-popover b { font-family: var(--font-display); font-size: 20px; color: var(--forest); }
+.canvas-popover ol { margin: 8px 0 0; padding-left: 22px; }
+.view-app { display: grid; grid-template-rows: 56px 1fr; height: 100vh; }
+
+.print-page { background: #fff; min-height: 100vh; padding: 24px 32px; color: #222; }
+.print-toolbar { display: flex; gap: 10px; align-items: center; padding: 10px 14px; margin: -24px -32px 24px; background: var(--ivory); border-bottom: 1px solid var(--line); }
+.print-title { font-size: 34px; text-align: center; color: var(--forest); }
+.print-sub { text-align: center; color: var(--muted); margin: 4px 0 24px; font-style: italic; font-family: var(--font-display); font-size: 18px; }
+.alpha-cols { column-count: 3; column-gap: 32px; }
+.alpha-row { display: flex; align-items: baseline; gap: 6px; padding: 3px 0; break-inside: avoid; font-size: 13px; }
+.alpha-row .dots { flex: 1; border-bottom: 1px dotted #bbb; }
+.table-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.table-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; break-inside: avoid; }
+.table-card h2 { font-size: 20px; color: var(--forest); margin-bottom: 6px; }
+.table-card ol { margin: 0; padding-left: 22px; font-size: 12.5px; }
+.table-card small { color: var(--muted); }
+.table-card .fam-line { margin-top: 8px; font-size: 11px; color: var(--muted); }
+.cards { display: flex; flex-wrap: wrap; gap: 8mm; }
+.place-card { width: 90mm; height: 110mm; border: 1px dashed #bbb; display: flex; flex-direction: column; break-inside: avoid; }
+.place-card .half { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; border-bottom: 1px dotted #ccc; }
+.place-card .half.flipped { transform: rotate(180deg); }
+.pc-name { font-family: var(--font-display); font-size: 26px; color: var(--ink); }
+.pc-table { font-size: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 4px; }
+.table-number-card { width: 105mm; height: 148mm; border: 1px dashed #bbb; display: flex; flex-direction: column; align-items: center; justify-content: center; break-inside: avoid; }
+.tn-venue { font-family: var(--font-display); font-style: italic; color: var(--muted); font-size: 18px; }
+.tn-name { font-family: var(--font-display); font-size: 120px; color: var(--forest); line-height: 1; margin: 12px 0; }
+.tn-label { letter-spacing: .3em; text-transform: uppercase; font-size: 14px; color: var(--muted); }
+@media print {
+  body { overflow: visible; background: #fff; }
+  .no-print { display: none !important; }
+  .print-page { padding: 0; }
+  .cards { gap: 6mm; }
+  .place-card, .table-number-card { border-color: #ddd; }
+}
