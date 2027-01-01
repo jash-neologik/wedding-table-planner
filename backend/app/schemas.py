@@ -196,5 +196,7 @@ class PlanOut(BaseModel):
 class ImportOut(BaseModel):
     plan: PlanOut
     added: int
+    updated: int
     skipped: int
     families_created: int
+    problems: list[str] = []

@@ -52,7 +52,7 @@ Click **Reset layout** in the top bar to lay the room out as the Brooklands plan
 * **Checks**: declined or uninvited guests who are seated, split families, keep apart pairs on one table, keep together pairs apart, plus ones away from their host, over full tables. Shown in the right panel and as an orange badge on the table.
 * **Colour seats** by family or by bride and groom side.
 * **Export**: Excel with Guests, By table and Meals sheets; printable seating chart A to Z and by table; place cards and table cards (print, or save as PDF from the browser); floor plan as PNG.
-* **Import** guests from Excel or CSV with columns such as First name, Last name, Family, Invited by, Status, Meal, Dietary, Child, High chair, Notes. Families are created as needed and names already present are skipped.
+* **Import** guests from Excel or CSV. The Excel export round trips: each guest has an ID, so rows with an ID update that person (renames included), rows without an ID match by name or are added, and Table and Seat columns move people when filled in or unseat them when Table is blank. Only columns present in the file are applied. Families are created as needed. Deleting a row does not delete the guest; do that in the app.
 * **Backup and restore** the whole plan as a JSON file.
 * **Read only view** at `/view` for guests and helpers: find your table and tap a table to see who is on it. The right panel shows the address other devices on the same wifi can use.
 

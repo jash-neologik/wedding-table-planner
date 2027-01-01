@@ -157,7 +157,8 @@ export const useStore = create<State>((set, get) => ({
   },
   importFile: async (file) => {
     const res = await wrap(set, () => api.importFile(file))
-    set({ ...res.plan, notice: `Imported ${res.added} guests, skipped ${res.skipped} already in the list, created ${res.families_created} families.` })
+    const extra = res.problems.length ? ` ${res.problems.length} rows need a look: ${res.problems.slice(0, 3).join('; ')}${res.problems.length > 3 ? '…' : ''}` : ''
+    set({ ...res.plan, undoStack: [], notice: `Added ${res.added}, updated ${res.updated}${res.families_created ? `, created ${res.families_created} families` : ''}.${extra}` })
   },
   restore: async (plan) => {
     const p = await wrap(set, () => api.restore(plan))

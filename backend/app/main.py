@@ -472,8 +472,8 @@ def export_xlsx(db: Session = Depends(get_db)):
 
     ws = wb.active
     ws.title = "Guests"
-    sheet(ws, ["First name", "Last name", "Family", "Invited by", "Status", "Table", "Seat", "Meal", "Dietary", "Child", "High chair", "Plus one of", "Notes"], [
-        [g.first_name, g.last_name, fam.get(g.family_id, ""), g.invited_by.title(), STATUS_LABEL.get(g.rsvp, g.rsvp),
+    sheet(ws, ["ID", "First name", "Last name", "Family", "Invited by", "Status", "Table", "Seat", "Meal", "Dietary", "Child", "High chair", "Plus one of", "Notes"], [
+        [g.id, g.first_name, g.last_name, fam.get(g.family_id, ""), g.invited_by.title(), STATUS_LABEL.get(g.rsvp, g.rsvp),
          tab[g.table_id].name if g.table_id in tab else "", (g.seat + 1) if g.seat is not None else "", g.meal, g.dietary,
          "Yes" if g.is_child else "", "Yes" if g.high_chair else "", g.last_name if g.plus_one_of else "", g.notes]
         for g in plan.guests
@@ -537,49 +537,119 @@ def _pick(row: dict, *keys: str) -> str:
 
 @app.post("/api/import", response_model=s.ImportOut)
 def import_guests(file: UploadFile, db: Session = Depends(get_db)):
-    """Import guests from .xlsx or .csv. Columns (any order, case ignored): First name, Last name (or Name),
-    Family, Invited by, Status, Meal, Dietary, Child, High chair, Notes. Families are created as needed and
-    names already in the list are skipped."""
+    """Import or update guests from .xlsx or .csv (the Excel export round trips).
+    Rows with an ID update that guest, renames included. Rows without an ID match by name, and
+    add a new guest if nobody matches. Only columns present in the file are applied. Family, Invited by,
+    Status, Meal, Dietary, Child, High chair and Notes are updated; Table and Seat move people when filled
+    in and unseat them when the Table cell is blank. Deleting a row does not delete the guest."""
     rows = _rows_from_upload(file)
     if not rows:
         raise HTTPException(400, "No rows found. The first row must be column headings.")
+    headers = set(rows[0].keys())
+    has = lambda *names: any(n in headers for n in names)  # noqa: E731
+    yes = lambda v: v.strip().lower() in ("yes", "y", "true", "1", "x")  # noqa: E731
+
     families = {f.name.lower(): f for f in db.scalars(select(m.Family)).all()}
-    existing = {_name(g).lower() for g in db.scalars(select(m.Guest)).all()}
-    added = skipped = created = 0
+    all_guests = db.scalars(select(m.Guest)).all()
+    by_id = {g.id: g for g in all_guests}
+    by_name = {_name(g).lower(): g for g in all_guests}
+    tables = {t.name.lower(): t for t in db.scalars(select(m.Table)).all()}
+    occupied = {(g.table_id, g.seat): g.id for g in all_guests if g.table_id is not None}
+    added = updated = skipped = created = 0
+    problems: list[str] = []
+
+    def family_for(name: str):
+        nonlocal created
+        if not name:
+            return None
+        fam = families.get(name.lower())
+        if fam is None:
+            fam = m.Family(name=name, colour=FAMILY_COLOURS[len(families) % len(FAMILY_COLOURS)])
+            db.add(fam)
+            db.flush()
+            families[name.lower()] = fam
+            created += 1
+        return fam
+
     for row in rows:
         first = _pick(row, "first name", "first", "firstname")
         last = _pick(row, "last name", "last", "surname", "lastname")
         if not first and not last:
             full = _pick(row, "name", "guest", "full name")
-            if not full:
-                continue
-            first, _, last = full.partition(" ")
-        key = f"{first} {last}".strip().lower()
-        if key in existing:
+            if full:
+                first, _, last = full.partition(" ")
+        raw_id = _pick(row, "id")
+        g = None
+        if raw_id.strip().isdigit():
+            g = by_id.get(int(raw_id))
+            if g is None:
+                problems.append(f"ID {raw_id} ({first} {last}) is not in the plan, so it was added as a new guest")
+        if g is None and (first or last):
+            g = by_name.get(f"{first} {last}".strip().lower())
+        if not first and not last and g is None:
             skipped += 1
             continue
-        fam_name = _pick(row, "family", "group", "household")
-        fam = None
-        if fam_name:
-            fam = families.get(fam_name.lower())
-            if fam is None:
-                fam = m.Family(name=fam_name, colour=FAMILY_COLOURS[len(families) % len(FAMILY_COLOURS)])
-                db.add(fam)
-                db.flush()
-                families[fam_name.lower()] = fam
-                created += 1
-        side = _pick(row, "invited by", "side", "invited").lower()
-        side = "bride" if side.startswith("b") else "groom"
-        status = STATUS_FROM_LABEL.get(_pick(row, "status", "rsvp").lower(), "invited")
-        yes = lambda v: v.strip().lower() in ("yes", "y", "true", "1", "x")  # noqa: E731
-        db.add(m.Guest(first_name=first, last_name=last, family_id=fam.id if fam else None, invited_by=side, rsvp=status,
-                       meal=_pick(row, "meal", "meal choice"), dietary=_pick(row, "dietary", "dietary needs", "diet", "allergies"),
-                       is_child=yes(_pick(row, "child", "is child")), high_chair=yes(_pick(row, "high chair", "highchair")),
-                       notes=_pick(row, "notes", "note")))
-        existing.add(key)
-        added += 1
+
+        if g is None:
+            g = m.Guest(first_name=first, last_name=last)
+            db.add(g)
+            added += 1
+        else:
+            updated += 1
+            if first or last:
+                g.first_name, g.last_name = first, last
+        if has("family", "group", "household"):
+            fam = family_for(_pick(row, "family", "group", "household"))
+            g.family_id = fam.id if fam else None
+        if has("invited by", "side"):
+            g.invited_by = "bride" if _pick(row, "invited by", "side").lower().startswith("b") else "groom"
+        if has("status", "rsvp"):
+            g.rsvp = STATUS_FROM_LABEL.get(_pick(row, "status", "rsvp").lower(), "invited")
+        if has("meal", "meal choice"):
+            g.meal = _pick(row, "meal", "meal choice")
+        if has("dietary", "dietary needs", "diet", "allergies"):
+            g.dietary = _pick(row, "dietary", "dietary needs", "diet", "allergies")
+        if has("child", "is child"):
+            g.is_child = yes(_pick(row, "child", "is child"))
+        if has("high chair", "highchair"):
+            g.high_chair = yes(_pick(row, "high chair", "highchair"))
+        if has("notes", "note"):
+            g.notes = _pick(row, "notes", "note")
+        db.flush()
+        by_id[g.id] = g
+        by_name[_name(g).lower()] = g
+
+        if has("table"):
+            tname = _pick(row, "table")
+            old = (g.table_id, g.seat)
+            if not tname:
+                g.table_id, g.seat = None, None
+            else:
+                t = tables.get(tname.lower())
+                if t is None:
+                    problems.append(f"{_name(g)}: no table called '{tname}'")
+                    continue
+                want = _pick(row, "seat")
+                seat = int(float(want)) - 1 if want.replace(".", "", 1).isdigit() else None
+                if seat is not None and not (0 <= seat < t.capacity):
+                    problems.append(f"{_name(g)}: seat {want} is not on {t.name}, first free seat used")
+                    seat = None
+                if seat is not None and occupied.get((t.id, seat), g.id) != g.id:
+                    problems.append(f"{_name(g)}: seat {want} at {t.name} already taken, first free seat used")
+                    seat = None
+                if seat is None:
+                    free = [i for i in range(t.capacity) if occupied.get((t.id, i), g.id) == g.id]
+                    if not free:
+                        problems.append(f"{_name(g)}: {t.name} is full, left where they were")
+                        continue
+                    seat = free[0]
+                g.table_id, g.seat = t.id, seat
+            if old != (g.table_id, g.seat):
+                occupied.pop(old, None)
+                if g.table_id is not None:
+                    occupied[(g.table_id, g.seat)] = g.id
     db.commit()
-    return s.ImportOut(plan=_plan(db), added=added, skipped=skipped, families_created=created)
+    return s.ImportOut(plan=_plan(db), added=added, updated=updated, skipped=skipped, families_created=created, problems=problems)
 
 
 # ---------- Backup / restore ----------

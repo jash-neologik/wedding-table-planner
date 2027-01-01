@@ -52,6 +52,6 @@ export const api = {
     fd.append('file', file)
     const res = await fetch('/api/import', { method: 'POST', body: fd })
     if (!res.ok) throw new Error(`Import failed: ${res.status} ${await res.text()}`)
-    return res.json() as Promise<{ plan: Plan; added: number; skipped: number; families_created: number }>
+    return res.json() as Promise<{ plan: Plan; added: number; updated: number; skipped: number; families_created: number; problems: string[] }>
   },
 }
